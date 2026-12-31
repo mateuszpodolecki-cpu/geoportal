@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stadiony Ekstraklasy</title>
+<link rel="stylesheet" href="css/leaflet.css">
+<style>
+html, body {
+    height: 100%;
+    margin: 0;
+    font: 14px/1.5 Arial, sans-serif;
+    color: #222;
+}
+/* strona: z lewej panel, z prawej mapa */
+body { display: flex; }
+#panel {
+    width: 320px;
+    flex-shrink: 0;
+    box-sizing: border-box;
+    padding: 16px;
+    overflow-y: auto;
+    background: white;
+}
+#map { flex: 1; }
+#panel h1 { font-size: 22px; line-height: 1.2; margin: 0 0 4px 0; }
+#panel h2 { font-size: 17px; margin: 16px 0 4px 0; }
+#panel p { margin: 0 0 10px 0; }
+.szary { color: #555; }
+/* jeden wiersz rankingu */
+.wiersz {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    padding: 6px 4px;
+    border: none;
+    border-bottom: 1px solid #ddd;
+    background: white;
+    color: #222;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+.wiersz:hover { background: #eef3f8; }
+.numer { width: 28px; color: #555; }
+.nazwa { flex: 1; }
+.wroc {
+    padding: 6px 12px;
+    border: 1px solid #999;
+    border-radius: 4px;
+    background: white;
+    color: #222;
+    font: inherit;
+    cursor: pointer;
+}
+.wroc:hover { background: #eef3f8; }
+#panel table { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
+#panel td { padding: 5px 0; border-bottom: 1px solid #ddd; vertical-align: top; }
+#panel td + td { text-align: right; font-weight: bold; padding-left: 10px; }
+.ramka {
+    background: white;
+    padding: 10px 12px;
+    border-radius: 4px;
+    box-shadow: 0 1px 5px rgba(0,0,0,0.4);
+    font: 13px/1.5 Arial, sans-serif;
+    color: #222;
+}
+.ramka b { display: block; margin-top: 6px; }
+.kolor { display: inline-block; width: 14px; height: 14px; margin-right: 6px; vertical-align: -2px; }
+.leaflet-interactive:focus { outline: none; }
+/* na telefonie panel jest pod mapą */
+@media (max-width: 600px) {
+    body { flex-direction: column-reverse; }
+    #panel { width: 100%; height: 45%; }
+    .legenda { display: none; }
+}
+</style>
+</head>
+<body>
+<div id="panel"></div>
+<div id="map"></div>
+ 
+<script src="js/leaflet.js"></script>
+<script src="js/Semicircle.js"></script>
+<script src="data/stadiony.js"></script>
+<script>
+// ---------- 1. MAPA ----------
+var mymap = L.map('map', {minZoom: 5, maxZoom: 19});
+ 
+// ---------- 2. PODKŁADY RASTROWE ----------
+var OpenStreetMap = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; OpenStreetMap'
+});
+// ortofotomapa z Geoportalu, usługa WMTS w układzie EPSG:3857 (takim samym jak mapa w Leaflet)
+var Ortofotomapa = L.tileLayer('https://mapy.geoportal.gov.pl/wss/service/PZGIK/ORTO/WMTS/StandardResolution' +
+    '?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=ORTOFOTOMAPA&STYLE=default&FORMAT=image/jpeg' +
+    '&TILEMATRIXSET=EPSG:3857&TILEMATRIX=EPSG:3857:{z}&TILEROW={y}&TILECOL={x}', {
+    maxZoom: 19,
+    attribution: 'Ortofotomapa: GUGiK'
+});
+OpenStreetMap.addTo(mymap);
+ 
+// ---------- 3. STYL ----------
+// promień koła w pikselach: pierwiastek, żeby pole koła było proporcjonalne do pojemności
+// na telefonie koła są mniejsze
+var telefon = window.innerWidth < 600;
+function promien(pojemnosc) {
+    return (telefon ? 0.08 : 0.13) * Math.sqrt(pojemnosc);
+}
+// kolor wycinka zależy od średniej frekwencji (pole zapelnienie = % zajętych miejsc)
+function kolor(zapelnienie) {
+    if (zapelnienie >= 90) { return '#08519c'; }
+    if (zapelnienie >= 75) { return '#3182bd'; }
+    if (zapelnienie >= 50) { return '#e6862e'; }
+    return '#c0392b';
+}
+// liczba po polsku, np. 42 837
+function liczba(x) {
+    return x.toLocaleString('pl-PL', {useGrouping: 'always'});
+}
+ 
+// procenty zawsze z jednym miejscem po przecinku, np. 40,0%
+function procent(x) {
+    return x.toLocaleString('pl-PL', {minimumFractionDigits: 1}) + '%';
+}
+ 
+// ---------- 4. ETYKIETA I KLIKNIĘCIE ----------
+function oEF(feature, layer) {
+    var p = feature.properties;
+    // etykieta (tooltip) pojawia się po najechaniu
+    layer.bindTooltip('<b>' + p.stadion + '</b><br>' + p.klub +
+        '<br>Średnia frekwencja: ' + procent(p.zapelnienie) + ' miejsc');
+    // po kliknięciu w panelu bocznym pokazują się dane klubu
+    layer.on('click', function () { pokazKlub(feature); });
+}
+ 
+// ---------- 5. WARSTWY Z DANYCH GEOJSON ----------
+// wycinki rysuję na osobnym poziomie, żeby zawsze były nad kołami
+mymap.createPane('wycinki');
+mymap.getPane('wycinki').style.zIndex = 450;
+ 
+// koło = pojemność stadionu
+// przerywany obrys = klub grał w 2025/26 w I lidze, fioletowy obrys = klub spadł z Ekstraklasy po tym sezonie
+function PToL_kolo(feature, latlng) {
+    var p = feature.properties;
+    var style = {radius: promien(p.pojemnosc), color: '#222', weight: 1.5, fillColor: 'white', fillOpacity: 1};
+    if (p.liga_2025_26 == 'I liga') { style.dashArray = '4 3'; }
+    if (p.liga_2026_27 == 'I liga') { style.color = '#7b2cbf'; style.weight = 4; }
+    return L.circleMarker(latlng, style);
+}
+// wycinek = średnia frekwencja jako % zajętych miejsc, wtyczka Leaflet-semicircle (100% to 360 stopni)
+function PToL_wycinek(feature, latlng) {
+    var p = feature.properties;
+    return L.semiCircleMarker(latlng, {
+        pane: 'wycinki',
+        radius: promien(p.pojemnosc) - 1,
+        startAngle: 0,
+        stopAngle: p.zapelnienie / 100 * 360,
+        stroke: false,
+        fillColor: kolor(p.zapelnienie),
+        fillOpacity: 1
+    });
+}
+ 
+// do której grupy należy klub
+function grupa(p) {
+    if (p.liga_2025_26 == 'I liga') { return 'beniaminek'; }
+    if (p.liga_2026_27 == 'I liga') { return 'spadkowicz'; }
+    return 'ekstraklasa';
+}
+// warstwa z jedną grupą klubów: koła i wycinki razem
+function warstwa(nazwa) {
+    function filtr(feature) { return grupa(feature.properties) == nazwa; }
+    var kola = L.geoJSON(geojson_stadiony, {filter: filtr, pointToLayer: PToL_kolo, onEachFeature: oEF});
+    var wycinki = L.geoJSON(geojson_stadiony, {filter: filtr, pointToLayer: PToL_wycinek, onEachFeature: oEF});
+    var razem = L.layerGroup([kola, wycinki]);
+    razem.kola = kola;
+    razem.wycinki = wycinki;
+    return razem;
+}
+var ekstraklasa = warstwa('ekstraklasa');
+var beniaminkowie = warstwa('beniaminek');
+var spadkowicze = warstwa('spadkowicz');
+var grupy = [ekstraklasa, beniaminkowie, spadkowicze];
+var kreski = L.layerGroup();
+ 
+// ---------- 6. ROZSUWANIE KÓŁ ----------
+// Kraków i Śląsk mają stadiony blisko siebie, a Wisła i Wieczysta grają na tym samym.
+// Po każdej zmianie zoomu odsuwam nachodzące koła, a kreska pokazuje prawdziwe miejsce.
+function rozsun() {
+    // biorę tylko grupy włączone w panelu warstw
+    var a = [], b = [];
+    grupy.forEach(function (g) {
+        if (mymap.hasLayer(g)) {
+            a = a.concat(g.kola.getLayers());
+            b = b.concat(g.wycinki.getLayers());
+        }
+    });
+    // prawdziwe położenie każdego stadionu przeliczone na piksele
+    var pkt = a.map(function (k) {
+        var c = k.feature.geometry.coordinates;
+        return mymap.project([c[1], c[0]]);
+    });
+    for (var krok = 0; krok < 200; krok++) {
+        for (var i = 0; i < pkt.length; i++) {
+            for (var j = i + 1; j < pkt.length; j++) {
+                var dx = pkt[j].x - pkt[i].x, dy = pkt[j].y - pkt[i].y;
+                var odl = Math.sqrt(dx * dx + dy * dy);
+                var brakuje = a[i].getRadius() + a[j].getRadius() + 3 - odl;
+                if (brakuje > 0) {
+                    if (odl == 0) { dx = 1; odl = 1; }   // ten sam punkt: rozsuwam w poziomie
+                    var ruch = L.point(dx, dy).multiplyBy(brakuje / 2 / odl);
+                    pkt[i] = pkt[i].subtract(ruch);
+                    pkt[j] = pkt[j].add(ruch);
+                }
+            }
+        }
+    }
+    kreski.clearLayers();
+    for (var n = 0; n < pkt.length; n++) {
+        var wsp = a[n].feature.geometry.coordinates;
+        var nowe = mymap.unproject(pkt[n]);
+        a[n].setLatLng(nowe);
+        b[n].setLatLng(nowe);
+        L.polyline([[wsp[1], wsp[0]], nowe], {color: '#222', weight: 1.5, interactive: false}).addTo(kreski);
+    }
+    kreski.eachLayer(function (k) { k.bringToBack(); });
+}
+ 
+// widok na wszystkie stadiony
+function calaPolska() {
+    mymap.fitBounds(L.geoJSON(geojson_stadiony).getBounds(), {padding: [50, 50]});
+}
+calaPolska();
+kreski.addTo(mymap);
+grupy.forEach(function (g) { g.addTo(mymap); });
+rozsun();
+mymap.on('zoomend', rozsun);
+ 
+// ---------- 7. PANEL BOCZNY: RANKING I DANE KLUBU ----------
+var panel = document.getElementById('panel');
+ 
+// ranking klubów od największej do najmniejszej frekwencji
+function pokazRanking() {
+    panel.innerHTML = '<h1>Stadiony Ekstraklasy</h1>' +
+        '<p class="szary">Kluby z sezonów 2025/26 i 2026/27</p>' +
+        '<h2>Ranking frekwencji 2025/26</h2>' +
+        '<p class="szary">Średnio zajęte miejsca w procentach. Kliknij klub, żeby zobaczyć jego stadion.</p>';
+    // kluby z grup włączonych w panelu warstw
+    var kluby = [];
+    grupy.forEach(function (g) {
+        if (mymap.hasLayer(g)) {
+            g.kola.eachLayer(function (k) { kluby.push(k.feature); });
+        }
+    });
+    kluby.sort(function (x, y) { return y.properties.zapelnienie - x.properties.zapelnienie; });
+    kluby.forEach(function (feature, i) {
+        var p = feature.properties;
+        var wiersz = document.createElement('button');
+        wiersz.className = 'wiersz';
+        wiersz.innerHTML = '<span class="numer">' + (i + 1) + '.</span>' +
+            '<span class="nazwa">' + p.klub + '</span>' +
+            '<span class="kolor" style="background:' + kolor(p.zapelnienie) + '"></span>' + procent(p.zapelnienie);
+        wiersz.addEventListener('click', function () {
+            var c = feature.geometry.coordinates;
+            mymap.setView([c[1], c[0]], 16);
+            pokazKlub(feature);
+        });
+        panel.appendChild(wiersz);
+    });
+    if (kluby.length == 0) {
+        panel.innerHTML += '<p>Włącz co najmniej jedną grupę klubów w panelu warstw.</p>';
+    }
+    panel.scrollTop = 0;
+}
+ 
+// dane jednego klubu
+function pokazKlub(feature) {
+    var p = feature.properties;
+    panel.innerHTML = '<button class="wroc">Wróć do rankingu</button>' +
+        '<h2>' + p.klub + '</h2>' +
+        '<p>' + p.opis + '</p>' +
+        '<table>' +
+        '<tr><td>Stadion</td><td>' + p.stadion + '</td></tr>' +
+        '<tr><td>Miasto</td><td>' + p.miasto + '</td></tr>' +
+        '<tr><td>Pojemność</td><td>' + liczba(p.pojemnosc) + '</td></tr>' +
+        '<tr><td>Rok budowy</td><td>' + p.rok_budowy + '</td></tr>' +
+        '<tr><td>Średnia liczba widzów 2025/26</td><td>' + liczba(p.frekwencja) + '</td></tr>' +
+        '<tr><td>Średnia frekwencja (% zajętych miejsc)</td><td>' + procent(p.zapelnienie) + '</td></tr>' +
+        '<tr><td>Liga w 2025/26</td><td>' + p.liga_2025_26 + '</td></tr>' +
+        '<tr><td>Liga w 2026/27</td><td>' + p.liga_2026_27 + '</td></tr></table>' +
+        '<p class="szary">' + p.uwagi + '</p>';
+    panel.querySelector('.wroc').addEventListener('click', function () {
+        calaPolska();
+        pokazRanking();
+    });
+    panel.scrollTop = 0;
+}
+pokazRanking();
+ 
+// ---------- 8. PANEL WARSTW (FILTR), SKALA I LEGENDA ----------
+var baseLayers = {
+    "OpenStreetMap": OpenStreetMap,
+    "Ortofotomapa (GUGiK)": Ortofotomapa
+};
+var overlays = {
+    "Ekstraklasa w obu sezonach": ekstraklasa,
+    "Beniaminkowie (awans)": beniaminkowie,
+    "Spadkowicze (spadek)": spadkowicze
+};
+L.control.layers(baseLayers, overlays, {collapsed: telefon}).addTo(mymap);
+// po włączeniu lub wyłączeniu grupy układam koła i ranking od nowa
+mymap.on('overlayadd overlayremove', function () {
+    rozsun();
+    pokazRanking();
+});
+L.control.scale({imperial: false}).addTo(mymap);
+mymap.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a> | Dane: StadiumDB, 90minut.pl, Wikipedia');
+ 
+var legenda = L.control({position: 'bottomright'});
+legenda.onAdd = function () {
+    var div = L.DomUtil.create('div', 'ramka legenda');
+    var tekst = '<b style="margin-top:0">Średnia frekwencja<br>(% zajętych miejsc, wycinek koła)</b>' +
+        '<span class="kolor" style="background:' + kolor(95) + '"></span>90% i więcej<br>' +
+        '<span class="kolor" style="background:' + kolor(80) + '"></span>75–90%<br>' +
+        '<span class="kolor" style="background:' + kolor(60) + '"></span>50–75%<br>' +
+        '<span class="kolor" style="background:' + kolor(30) + '"></span>poniżej 50%' +
+        '<b>Pojemność (wielkość koła)</b>';
+    [5000, 20000, 40000].forEach(function (poj) {
+        var r = promien(poj);
+        tekst += '<svg width="' + (2 * r + 2) + '" height="' + (2 * r + 2) + '" style="vertical-align:middle">' +
+            '<circle cx="' + (r + 1) + '" cy="' + (r + 1) + '" r="' + r + '" fill="white" stroke="#222"/></svg> ' + liczba(poj) + '&nbsp; ';
+    });
+    tekst += '<br><svg width="16" height="16" style="vertical-align:middle"><circle cx="8" cy="8" r="7" fill="white" stroke="#222" stroke-dasharray="4 3"/></svg> awans: w 2025/26 w I lidze' +
+        '<br><svg width="16" height="16" style="vertical-align:middle"><circle cx="8" cy="8" r="6" fill="white" stroke="#7b2cbf" stroke-width="3"/></svg> spadek: w 2026/27 w I lidze';
+    div.innerHTML = tekst;
+    return div;
+};
+legenda.addTo(mymap);
+</script>
+</body>
+</html>
+ 
